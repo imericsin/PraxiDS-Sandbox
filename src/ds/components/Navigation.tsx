@@ -37,7 +37,8 @@ const SidebarItemRoot = styled(ButtonBase, { shouldForwardProp: (p) => p !== 'se
   justifyContent: iconOnly ? 'center' : 'flex-start',
   color: selected ? c('text/default') : c('accent/default'),
   backgroundColor: selected ? state.active : 'transparent',
-  '&:hover': { backgroundColor: selected ? state.active : state.hover },
+  // The chevron sits on top of the row, so hovering it counts as hovering the row.
+  '&:hover, &:has(+ button:hover)': { backgroundColor: selected ? state.active : state.hover },
   '& .label': { ...t(selected ? 'Small/Label strong' : 'Small/Label'), flex: 1, ...truncate },
 }));
 
@@ -53,6 +54,8 @@ export interface SidebarItemProps extends Omit<ButtonBaseProps, 'children'> {
   expandable?: boolean;
   expanded?: boolean;
   onExpandClick?: () => void;
+  /** A count after the label (unread Inbox items). Hidden when the sidebar is collapsed. */
+  count?: number;
 }
 
 function renderSidebarIcon(icon: SidebarIcon | ReactNode, selected?: boolean) {
@@ -66,7 +69,7 @@ function renderSidebarIcon(icon: SidebarIcon | ReactNode, selected?: boolean) {
 
 /** Sidebar/Item — a destination: 30px row, 16px glyph, 12.5px label, r-md. */
 export const SidebarItem = forwardRef<HTMLButtonElement, SidebarItemProps>(function SidebarItem(
-  { icon, label, selected, iconOnly, expandable, expanded, onExpandClick, ...rest },
+  { icon, label, selected, iconOnly, expandable, expanded, onExpandClick, count, ...rest },
   ref,
 ) {
   const showChevron = expandable && !iconOnly;
@@ -85,6 +88,14 @@ export const SidebarItem = forwardRef<HTMLButtonElement, SidebarItemProps>(funct
       >
         {renderSidebarIcon(icon, selected)}
         {iconOnly ? null : <span className="label">{label}</span>}
+        {count != null && !iconOnly ? (
+          <span
+            aria-label={`${count} new`}
+            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, height: 18, minWidth: 18, padding: '0 6px', borderRadius: 999, boxSizing: 'border-box', backgroundColor: c('ai/subtle'), color: c('ai/text'), ...t('Small/Group label') }}
+          >
+            {count}
+          </span>
+        ) : null}
       </SidebarItemRoot>
       {showChevron ? (
         <IconButton
@@ -93,7 +104,8 @@ export const SidebarItem = forwardRef<HTMLButtonElement, SidebarItemProps>(funct
           label={expanded ? `Collapse ${label}` : `Expand ${label}`}
           aria-expanded={!!expanded}
           onClick={onExpandClick}
-          sx={{ position: 'absolute', right: 0, top: '1px', '&:hover': { backgroundColor: state.hover } }}
+          // No highlight of its own: the row behind it shows the hover (see SidebarItemRoot).
+          sx={{ position: 'absolute', right: 0, top: '1px', '&, &:hover, &:active': { backgroundColor: 'transparent', backgroundImage: 'none' } }}
         />
       ) : null}
     </div>
@@ -105,7 +117,8 @@ export const SidebarItem = forwardRef<HTMLButtonElement, SidebarItemProps>(funct
 const SubItemRoot = styled(ButtonBase, { shouldForwardProp: (p) => p !== 'selected' })<{ selected?: boolean }>(({ selected }) => ({
   ...rowBase,
   height: 28,
-  padding: '0 8px 0 24px',
+  // Full-width row, so hover and selection span the sidebar; the label lines up under its parent's.
+  padding: '0 8px 0 34px',
   ...t(selected ? 'Small/Label strong' : 'Small/Label'),
   color: selected ? c('text/default') : c('text/label'),
   backgroundColor: selected ? state.active : 'transparent',
@@ -211,14 +224,16 @@ export interface SidebarAccountProps extends Omit<ButtonBaseProps, 'children'> {
   /** Collapsed sidebar: notifications above the avatar, no text. */
   compact?: boolean;
   onNotifications?: () => void;
+  /** Leave the bell out, where notifications live elsewhere (the Inbox). */
+  hideNotifications?: boolean;
 }
 
 /** Sidebar/Account — opens the account menu: who is signed in and which organization. Notifications sit at the trailing edge. */
 export const SidebarAccount = forwardRef<HTMLButtonElement, SidebarAccountProps>(function SidebarAccount(
-  { name, organization, initials, compact, onNotifications, ...rest },
+  { name, organization, initials, compact, onNotifications, hideNotifications, ...rest },
   ref,
 ) {
-  const notifications = (
+  const notifications = hideNotifications ? null : (
     <ButtonBase
       aria-label="Notifications"
       title="Notifications"

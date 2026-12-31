@@ -1,13 +1,15 @@
 import ButtonBase from '@mui/material/ButtonBase';
+import Divider from '@mui/material/Divider';
 import InputBase from '@mui/material/InputBase';
 import Popover, { type PopoverActions } from '@mui/material/Popover';
-import { styled } from '@mui/material/styles';
+import { keyframes, styled } from '@mui/material/styles';
 import useForkRef from '@mui/material/utils/useForkRef';
-import { Fragment, forwardRef, useId, useLayoutEffect, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { Fragment, forwardRef, useId, useLayoutEffect, useRef, useState, type HTMLAttributes, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { c, focusRing, fx, r, state, t } from '../foundations/css';
-import { duration, easeInOut, easeOut, reducedMotion } from '../foundations/motion';
-import { LucideIcon } from '../icons/Icon';
+import { duration, easeOut, reducedMotion } from '../foundations/motion';
+import { Icon, LucideIcon } from '../icons/Icon';
 import { Button, IconButton } from './Button';
+import { Menu, MenuItem } from './Overlays';
 import { barChatIds, expandedProjects, formatAge, historyGroup, itemKey, searchChats, type ChatBarItem } from './chatBarState';
 import { useReorder } from './useReorder';
 
@@ -23,28 +25,17 @@ const faded = { maskImage: fade, WebkitMaskImage: fade };
 
 const labelStyle = { ...t('Small/Label strong'), color: c('text/label'), display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' } as const;
 
-/** 8px dot: the chat finished a turn while the user was elsewhere. */
+/** 8px dot: the chat finished a turn while the user was elsewhere. The dot is the only signal: the tab doesn't pulse. */
 const Indicator = () => <span className="indicator" aria-hidden style={{ display: 'block', width: 8, height: 8, borderRadius: r('round'), backgroundColor: c('ai/default'), flexShrink: 0 }} />;
 
-const pulsing = new Set<Animation>();
-let pulseStart: CSSNumberish | null = null;
-
-/** Softly pulses the tab's fill until the chat is opened. Tabs pulsing at the same time stay in step. Hovering shows the hover fill instead. Reduced motion: only the dot. */
-function Pulse() {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    if (!ref.current || reducedMotion()) return;
-    const motion = ref.current.animate([{ opacity: 0 }, { opacity: 1 }], { duration: duration.pulse / 2, direction: 'alternate', iterations: Infinity, easing: easeInOut });
-    if (!pulsing.size) pulseStart = document.timeline.currentTime;
-    motion.startTime = pulseStart;
-    pulsing.add(motion);
-    return () => {
-      motion.cancel();
-      pulsing.delete(motion);
-    };
-  }, []);
-  return <span ref={ref} className="pulse" aria-hidden style={{ position: 'absolute', inset: 0, borderRadius: 'inherit', backgroundColor: state.active, opacity: 0, pointerEvents: 'none' }} />;
-}
+const spin = keyframes`from { transform: rotate(0deg); } to { transform: rotate(360deg); }`;
+const Spin = styled('span')({ display: 'inline-flex', flexShrink: 0, animation: `${spin} 1s linear infinite`, '@media (prefers-reduced-motion: reduce)': { animation: 'none' } });
+/** Loading (Figma: Dec 30 deck, "AI states on chat tabs", Option 1): the Advisor is working on this chat. It gives way to the Indicator when the turn finishes. */
+const Working = () => (
+  <Spin aria-hidden>
+    <Icon name="progress_activity" size={12} color="ai/default" />
+  </Spin>
+);
 
 // Tabs share the row equally once it's full (flex 1 1 0) but never grow past their content (max-content),
 // and content is capped by each label's maxWidth. So: hug when there's room, fill and truncate when there isn't.
@@ -54,7 +45,6 @@ const draggable = {
   position: 'relative',
   userSelect: 'none',
   touchAction: 'pan-y',
-  '&:hover .pulse': { visibility: 'hidden' },
   '&[data-dragging]': { zIndex: 1, cursor: 'grabbing', '& *': { cursor: 'grabbing' } },
 } as const;
 
@@ -83,6 +73,8 @@ export interface ChatTabProps extends Omit<HTMLAttributes<HTMLDivElement>, 'titl
   active?: boolean;
   /** Show Indicator: finished a turn while the user was elsewhere. */
   unread?: boolean;
+  /** The Advisor is working on this chat: shows the loading icon. */
+  busy?: boolean;
   onSelect?: () => void;
   /** Hides the chat from the bar. It isn't deleted. */
   onDismiss?: () => void;
@@ -91,22 +83,21 @@ export interface ChatTabProps extends Omit<HTMLAttributes<HTMLDivElement>, 'titl
 }
 
 /** ChatTab — one chat on the bar. 28px, hugs its title up to 150px, then truncates. */
-export const ChatTab = forwardRef<HTMLDivElement, ChatTabProps>(function ChatTab({ title, active, unread, onSelect, onDismiss, onMove, ...rest }, ref) {
+export const ChatTab = forwardRef<HTMLDivElement, ChatTabProps>(function ChatTab({ title, active, unread, busy, onSelect, onDismiss, onMove, ...rest }, ref) {
   return (
     <ChatTabRoot ref={ref} active={active} {...rest}>
-      {unread && !active ? <Pulse /> : null}
       <ButtonBase
         data-chat-bar-stop
         aria-pressed={!!active}
-        aria-label={unread ? `${title}, new reply` : title}
+        aria-label={busy ? `${title}, working` : unread ? `${title}, new reply` : title}
         aria-keyshortcuts={onMove ? 'Delete Alt+ArrowLeft Alt+ArrowRight' : 'Delete'}
         title={title}
         onClick={onSelect}
         onKeyDown={(e) => tabKeys(e, onMove, onDismiss)}
         sx={{ width: '100%', height: '100%', gap: '6px', justifyContent: 'flex-start', padding: '0 12px 0 10px', borderRadius: r('sm'), '&.Mui-focusVisible': focusRing }}
       >
-        {unread ? <Indicator /> : null}
-        <span className="label" style={{ ...labelStyle, flex: 1, minWidth: 0, maxWidth: unread ? 114 : 128 }}>
+        {busy ? <Working /> : unread ? <Indicator /> : null}
+        <span className="label" style={{ ...labelStyle, flex: 1, minWidth: 0, maxWidth: busy || unread ? 114 : 128 }}>
           {title}
         </span>
       </ButtonBase>
@@ -167,6 +158,8 @@ export interface ChatBarProjectTabProps extends Omit<HTMLAttributes<HTMLDivEleme
   locked?: boolean;
   /** A chat inside has a new reply. Replaces the folder icon while collapsed; expanded, the ChatTab shows it. */
   unread?: boolean;
+  /** The Advisor is working on a chat inside. Replaces the folder icon while collapsed; expanded, the ChatTab shows it. */
+  busy?: boolean;
   onToggle?: () => void;
   onMove?: (step: -1 | 1) => void;
   /** The project's ChatTabs, shown while expanded. */
@@ -203,25 +196,25 @@ function useExpandMotion(expanded: boolean) {
 }
 
 /** ProjectTab (ChatBarProjectTab here: the workspace already has a ProjectTab) — groups the chats that belong to a project, even when there's only one. Collapsed 28px, expanded 34px around its ChatTabs. */
-export const ChatBarProjectTab = forwardRef<HTMLDivElement, ChatBarProjectTabProps>(function ChatBarProjectTab({ name, count, expanded, locked, unread, onToggle, onMove, children, chatsRef, ...rest }, ref) {
+export const ChatBarProjectTab = forwardRef<HTMLDivElement, ChatBarProjectTabProps>(function ChatBarProjectTab({ name, count, expanded, locked, unread, busy, onToggle, onMove, children, chatsRef, ...rest }, ref) {
+  const showWorking = busy && !expanded;
   const chats = `${count} ${count === 1 ? 'chat' : 'chats'}`;
   const showDot = unread && !expanded;
   const rootRef = useForkRef(ref, useExpandMotion(!!expanded));
   return (
     <ProjectTabRoot ref={rootRef} expanded={expanded} weight={expanded ? count + 1 : 1} {...rest}>
-      {showDot ? <Pulse /> : null}
       <ButtonBase
         data-chat-bar-stop
         aria-expanded={!!expanded}
         aria-disabled={locked || undefined}
-        aria-label={`Project ${name}, ${chats}${showDot ? ', new reply' : ''}`}
+        aria-label={`Project ${name}, ${chats}${showWorking ? ', working' : showDot ? ', new reply' : ''}`}
         aria-keyshortcuts={onMove ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}
         title={name}
         onClick={locked ? undefined : onToggle}
         onKeyDown={(e) => tabKeys(e, onMove)}
         sx={{ height: expanded ? 28 : '100%', minWidth: expanded ? 28 : 0, justifyContent: 'flex-start', borderRadius: '3px', '&.Mui-focusVisible': focusRing, ...(locked ? { cursor: 'default' } : null), ...(expanded ? { gap: '12px', flexShrink: 1 } : { gap: '6px', width: '100%', padding: '0 12px 0 10px' }) }}
       >
-        {showDot ? <Indicator /> : <LucideIcon name={expanded ? 'folder-open' : 'folder'} size={16} color="text/label" />}
+        {showWorking ? <Working /> : showDot ? <Indicator /> : <LucideIcon name={expanded ? 'folder-open' : 'folder'} size={16} color="text/label" />}
         <span className="label" style={{ ...labelStyle, minWidth: 0, maxWidth: expanded ? 80 : showDot ? 112 : 104 }}>
           {name}
         </span>
@@ -247,6 +240,8 @@ export interface ChatSummary {
   /** Last activity, in ms. */
   updatedAt: number;
   unread?: boolean;
+  /** The Advisor is working on it. */
+  busy?: boolean;
 }
 
 export interface ChatHistoryProps {
@@ -366,6 +361,12 @@ export interface ChatBarProps {
   /** New order as itemKey values. */
   onReorder?: (keys: string[]) => void;
   onReorderProject?: (projectId: string, chatIds: string[]) => void;
+  /** Right-click menu of a chat tab (Figma 2517:48062). An item without its handler is disabled. Close chat is onDismiss. */
+  onMoveToProject?: (chatId: string, projectId: string) => void;
+  onRemoveFromProject?: (chatId: string) => void;
+  /** Right-click menu of a group (project) tab. Collapse group is onToggleProject. */
+  onNewChatInProject?: (projectId: string) => void;
+  onCloseProject?: (projectId: string) => void;
 }
 
 /** A tab added to the bar grows into place, so the ones before it move over instead of jumping. */
@@ -398,15 +399,32 @@ function useTabArrival(bar: RefObject<HTMLElement>, items: ChatBarItem[], expand
 }
 
 /** ChatBar — the 40px strip under the page: ProjectTabs and ChatTabs, New Chat, Chat history. */
-export function ChatBar({ items, chats, projects = [], currentId, openProjectId, onSelect, onDismiss, onNewChat, newChatOpen = false, onHistorySelect, onToggleProject, onReorder, onReorderProject }: ChatBarProps) {
+export function ChatBar({ items, chats, projects = [], currentId, openProjectId, onSelect, onDismiss, onNewChat, newChatOpen = false, onHistorySelect, onToggleProject, onReorder, onReorderProject, onMoveToProject, onRemoveFromProject, onNewChatInProject, onCloseProject }: ChatBarProps) {
   const barRef = useRef<HTMLDivElement>(null);
   const [historyAnchor, setHistoryAnchor] = useState<HTMLElement | null>(null);
   const popover = useRef<PopoverActions>(null);
   const [announcement, setAnnouncement] = useState('');
+  /** The right-click menu: which tab, and where the pointer was. It keeps its place while it closes. */
+  const [menu, setMenu] = useState<{ type: 'chat' | 'project'; id: string; x: number; y: number; open: boolean } | null>(null);
+  const [moveAnchor, setMoveAnchor] = useState<HTMLElement | null>(null);
+  const openMenu = (type: 'chat' | 'project', id: string) => (e: MouseEvent) => {
+    e.preventDefault();
+    // A chat tab inside a group: its own menu, not the group's.
+    e.stopPropagation();
+    setMenu({ type, id, x: e.clientX, y: e.clientY, open: true });
+  };
+  const closeMenu = () => {
+    setMoveAnchor(null);
+    setMenu((m) => m && { ...m, open: false });
+  };
   const { rowRef, itemProps, moveBy } = useReorder(items.map(itemKey), onReorder);
   const chatById = (id: string) => chats.find((x) => x.id === id);
   const expanded = expandedProjects({ items, currentId: currentId ?? null, openProjectId: openProjectId ?? null });
   useTabArrival(barRef, items, expanded);
+  const menuProjectOf = (chatId: string) => items.find((x) => x.type === 'project' && x.chatIds.includes(chatId))?.id;
+  const menuChatProject = menu?.type === 'chat' ? menuProjectOf(menu.id) : undefined;
+  const otherProjects = projects.filter((x) => x.id !== menuChatProject);
+  const menuPlace = { anchorReference: 'anchorPosition', anchorPosition: menu ? { top: menu.y, left: menu.x } : undefined, transformOrigin: { vertical: 'bottom', horizontal: 'left' } } as const;
 
   /** Hiding a tab removes the focused element, so focus moves to its neighbour, or to New Chat. */
   const dismiss = (id: string) => {
@@ -443,9 +461,11 @@ export function ChatBar({ items, chats, projects = [], currentId, openProjectId,
                 title={chat.title}
                 active={chat.id === currentId}
                 unread={chat.unread}
+                busy={chat.busy}
                 onSelect={() => onSelect(chat.id)}
                 onDismiss={() => dismiss(chat.id)}
                 onMove={onReorder ? (step) => moved(chat.title, moveBy(key, step), items.length) : undefined}
+                onContextMenu={openMenu('chat', chat.id)}
               />
             );
           }
@@ -465,6 +485,8 @@ export function ChatBar({ items, chats, projects = [], currentId, openProjectId,
               onDismiss={dismiss}
               onReorder={onReorderProject ? (ids) => onReorderProject(project.id, ids) : undefined}
               onMoved={moved}
+              onContextMenu={openMenu('project', project.id)}
+              onChatMenu={(id, e) => openMenu('chat', id)(e)}
             />
           );
         })}
@@ -503,6 +525,76 @@ export function ChatBar({ items, chats, projects = [], currentId, openProjectId,
           }}
         />
       </Popover>
+      {/* Right-click menus. They open upward: the bar is at the bottom of the page. */}
+      <Menu open={menu?.type === 'chat' && menu.open} onClose={closeMenu} {...menuPlace}>
+        <MenuItem endIcon="chevron_right" aria-haspopup="menu" aria-expanded={!!moveAnchor} disabled={!onMoveToProject || !otherProjects.length} onClick={(e) => setMoveAnchor(e.currentTarget)}>
+          Move to group
+        </MenuItem>
+        <MenuItem
+          disabled={!onRemoveFromProject || !menuChatProject}
+          onClick={() => {
+            closeMenu();
+            if (menu) onRemoveFromProject?.(menu.id);
+          }}
+        >
+          Remove from group
+        </MenuItem>
+        <Divider sx={{ my: '4px !important', borderColor: c('line/default') }} />
+        <MenuItem
+          danger
+          onClick={() => {
+            closeMenu();
+            if (menu) dismiss(menu.id);
+          }}
+        >
+          Close chat
+        </MenuItem>
+      </Menu>
+      <Menu anchorEl={moveAnchor} open={!!moveAnchor && !!menu?.open} onClose={() => setMoveAnchor(null)} anchorOrigin={{ vertical: 'top', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'left' }} PaperProps={{ sx: { mt: 0, ml: 0.5, maxWidth: 320, maxHeight: 320 } }}>
+        {otherProjects.map((x) => (
+          <MenuItem
+            key={x.id}
+            onClick={() => {
+              closeMenu();
+              if (menu) onMoveToProject?.(menu.id, x.id);
+            }}
+          >
+            {x.name}
+          </MenuItem>
+        ))}
+      </Menu>
+      <Menu open={menu?.type === 'project' && menu.open} onClose={closeMenu} {...menuPlace}>
+        {/* A group can't collapse while one of its chats is open. */}
+        <MenuItem
+          disabled={!onToggleProject || (!!menu && !!currentId && menuProjectOf(currentId) === menu.id)}
+          onClick={() => {
+            closeMenu();
+            if (menu) onToggleProject?.(menu.id);
+          }}
+        >
+          {menu && expanded.includes(menu.id) ? 'Collapse group' : 'Expand group'}
+        </MenuItem>
+        <MenuItem
+          disabled={!onNewChatInProject}
+          onClick={() => {
+            closeMenu();
+            if (menu) onNewChatInProject?.(menu.id);
+          }}
+        >
+          New chat in group
+        </MenuItem>
+        <Divider sx={{ my: '4px !important', borderColor: c('line/default') }} />
+        <MenuItem
+          danger
+          disabled={!onCloseProject}
+          onClick={() => {
+            closeMenu();
+            if (menu) onCloseProject?.(menu.id);
+          }}
+        >
+          Close group
+        </MenuItem>
+      </Menu>
       <span aria-live="polite" style={srOnly}>
         {announcement}
       </span>
@@ -521,13 +613,14 @@ interface ProjectGroupProps extends Omit<HTMLAttributes<HTMLDivElement>, 'onSele
   onDismiss: (id: string) => void;
   onReorder?: (ids: string[]) => void;
   onMoved: (label: string, position: number | null, count: number) => void;
+  onChatMenu: (id: string, e: MouseEvent) => void;
 }
 
 /** A ProjectTab with its own reorder row, so its chats can't be dragged out. */
-function ProjectGroup({ name, chats, expanded, currentId, onToggle, onMove, onSelect, onDismiss, onReorder, onMoved, ...rest }: ProjectGroupProps) {
+function ProjectGroup({ name, chats, expanded, currentId, onToggle, onMove, onSelect, onDismiss, onReorder, onMoved, onChatMenu, ...rest }: ProjectGroupProps) {
   const { rowRef, itemProps, moveBy } = useReorder(chats.map((x) => x.id), onReorder);
   return (
-    <ChatBarProjectTab {...rest} locked={chats.some((x) => x.id === currentId)} chatsRef={rowRef} name={name} count={chats.length} expanded={expanded} unread={chats.some((x) => x.unread)} onToggle={onToggle} onMove={onMove}>
+    <ChatBarProjectTab {...rest} locked={chats.some((x) => x.id === currentId)} chatsRef={rowRef} name={name} count={chats.length} expanded={expanded} unread={chats.some((x) => x.unread)} busy={chats.some((x) => x.busy)} onToggle={onToggle} onMove={onMove}>
       {chats.map((chat) => (
         <ChatTab
           key={chat.id}
@@ -536,9 +629,11 @@ function ProjectGroup({ name, chats, expanded, currentId, onToggle, onMove, onSe
           title={chat.title}
           active={chat.id === currentId}
           unread={chat.unread}
+          busy={chat.busy}
           onSelect={() => onSelect(chat.id)}
           onDismiss={() => onDismiss(chat.id)}
           onMove={onReorder ? (step) => onMoved(chat.title, moveBy(chat.id, step), chats.length) : undefined}
+          onContextMenu={(e) => onChatMenu(chat.id, e)}
         />
       ))}
     </ChatBarProjectTab>

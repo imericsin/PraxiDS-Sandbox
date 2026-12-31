@@ -72,6 +72,23 @@ export const showChatTab = (state: ChatBarState, chat: { id: string; projectId?:
 /** Dismiss: takes the chat off the bar and closes its window. It stays in Chat history. */
 export const hideChat = (state: ChatBarState, id: string): ChatBarState => settle({ ...state, items: without(state.items, id) });
 
+/** Close group: takes a ProjectTab and all its chats off the bar. They stay in Chat history. */
+export const hideProject = (state: ChatBarState, projectId: string): ChatBarState => settle({ ...state, items: state.items.filter((x) => !(x.type === 'project' && x.id === projectId)) });
+
+/** Move to group: puts a chat's tab inside a ProjectTab (adding the ProjectTab if it isn't on the bar) and expands it. */
+export const moveChatToProject = (state: ChatBarState, chatId: string, projectId: string, limit = CHAT_BAR_LIMIT): ChatBarState =>
+  settle({ ...state, items: add(without(state.items, chatId), { id: chatId, projectId }, limit, [chatId, state.currentId]), openProjectId: projectId });
+
+/** Remove from group: the chat becomes a tab of its own, right after the ProjectTab it was in. */
+export const removeChatFromProject = (state: ChatBarState, chatId: string): ChatBarState => {
+  const from = state.items.findIndex((x) => x.type === 'project' && x.chatIds.includes(chatId));
+  if (from < 0) return state;
+  const stays = (state.items[from] as { chatIds: string[] }).chatIds.length > 1;
+  const items = without(state.items, chatId);
+  items.splice(stays ? from + 1 : from, 0, { type: 'chat', id: chatId });
+  return settle({ ...state, items });
+};
+
 /**
  * The project a new chat starts with, if any: the open chat's, or the expanded one.
  * It's only picked, so it can still be changed or cleared until the first message is sent.

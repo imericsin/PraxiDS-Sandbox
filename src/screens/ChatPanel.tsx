@@ -1,6 +1,7 @@
 import { keyframes, styled } from '@mui/material/styles';
-import { useLayoutEffect, useRef } from 'react';
-import { animate, duration, easeOut, reducedMotion, AdvisorMessage, AdvisorPanelHeader, Composer, ComposerGroup, UserMessage, WorkingMessage, c, r, type Effort } from '../ds';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { animate, duration, easeOut, reducedMotion, AdvisorMessage, AdvisorPanelHeader, Button, Composer, ComposerGroup, SuggestionsCard, UserMessage, WorkingMessage, c, r, t, IconButton, LucideIcon, type Effort } from '../ds';
+import { printChat } from './chatWindow';
 
 /** Chat window (Figma: ChatWindow, 158:688). The screen places it; this is what's inside. */
 
@@ -61,6 +62,47 @@ const Root = styled('section', { shouldForwardProp: (p) => p !== 'motion' })<{ m
   }),
 }));
 
+/** Sample follow-up questions: no Advisor is connected, so Generate just shows the next four. */
+const SUGGESTIONS = [
+  'How would this change if the renewal price were fixed for three years?',
+  'Can you draft the memo paragraph comparing the renewal price to the Q4 SSP range?',
+  'Does the termination for convenience clause change the contract term?',
+  'What should we disclose if we conclude there is no material right?',
+  'Which other contracts have a similar renewal option?',
+  'What evidence supports the stand-alone selling price range?',
+  'How should we document this conclusion for the audit file?',
+  'Would a volume discount change the conclusion?',
+];
+
+/** An Advisor answer with its actions. The suggestions icon opens the Suggestions card under it; picking one asks it. */
+export function AdvisorAnswer({ text, onAsk, onDownload }: { text: string; onAsk: (text: string) => void; onDownload: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState(0);
+  return (
+    <AdvisorMessage
+      onCopy={() => navigator.clipboard?.writeText(text)}
+      onDownload={onDownload}
+      onSuggest={() => setOpen((v) => !v)}
+      suggesting={open}
+      after={
+        open ? (
+          <SuggestionsCard
+            suggestions={[0, 1, 2, 3].map((i) => SUGGESTIONS[(from + i) % SUGGESTIONS.length])}
+            onClose={() => setOpen(false)}
+            onGenerate={() => setFrom((x) => (x + 4) % SUGGESTIONS.length)}
+            onPick={(question) => {
+              setOpen(false);
+              onAsk(question);
+            }}
+          />
+        ) : null
+      }
+    >
+      {text}
+    </AdvisorMessage>
+  );
+}
+
 export interface ChatPanelProps {
   title: string;
   messages: { id: string; role: 'user' | 'advisor'; text: string }[];
@@ -80,9 +122,18 @@ export interface ChatPanelProps {
   moreOpen: boolean;
   /** Minimizes the chat. Its tab stays. */
   onClose: () => void;
+  /** "Create new project" in the project menu of a chat that hasn't started. */
+  onCreateProject?: () => void;
+  /** Shows the "part of a project" banner with Open in project. Leave it out on the project's own page. */
+  onOpenProject?: () => void;
 }
 
-export function ChatPanel({ title, messages, busy, draft, onDraftChange, onSend, projects, projectId, view, motion, canPin, onSwitchView, onMore, moreOpen, onClose }: ChatPanelProps) {
+export function ChatPanel({ title, messages, busy, draft, onDraftChange, onSend, projects, projectId, view, motion, canPin, onSwitchView, onMore, moreOpen, onClose, onCreateProject, onOpenProject }: ChatPanelProps) {
+  const project = projects.find((x) => x.id === projectId)?.name;
+  /** The person closed the project banner. The project then shows under the title instead. */
+  const [bannerClosed, setBannerClosed] = useState(false);
+  // The banner is for the full view. In the small chat, the project under the title is the way in.
+  const banner = !!project && !!onOpenProject && !bannerClosed && view === 'full';
   const thread = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -100,19 +151,38 @@ export function ChatPanel({ title, messages, busy, draft, onDraftChange, onSend,
   return (
     // The leaving copy is only there to be seen.
     <Root ref={root} motion={motion} aria-label={`Chat: ${title}`} aria-hidden={leaving || undefined} {...(leaving ? ({ inert: '' } as object) : {})}>
-      <AdvisorPanelHeader title={title} project={projects.find((x) => x.id === projectId)?.name} view={view} onMore={onMore} moreOpen={moreOpen} onSwitchView={onSwitchView} switchDisabled={view === 'docked' && !canPin} onClose={onClose} />
+      <AdvisorPanelHeader title={title} project={banner ? undefined : project} onProjectClick={onOpenProject} view={view} onMore={onMore} moreOpen={moreOpen} onSwitchView={onSwitchView} switchDisabled={view === 'docked' && !canPin} onClose={onClose} />
+      {/* Away from the project's page: one line saying where the chat belongs, with the way there (Figma: Dec 30 deck, "Open in project"). */}
+      {banner ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, padding: '0 6px 0 12px', backgroundColor: c('bg/sunken'), borderBottom: `1px solid ${c('line/soft')}`, flexShrink: 0 }}>
+          {/* The line is centred, so this balances the close button. */}
+          <span style={{ flex: 1, minWidth: 28 }} />
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, ...t('Small/Label'), color: c('text/secondary') }}>
+            <LucideIcon name="folder" size={14} />
+            <span title={project} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              This chat is part of{' '}
+              <span style={{ ...t('Small/Label strong'), color: c('text/default') }}>{project}</span>
+            </span>
+          </span>
+          <Button variant="secondary" size="small" startIcon="open_in_new" onClick={onOpenProject} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+            Open in project
+          </Button>
+          <span style={{ flex: 1 }} />
+          <IconButton icon={<LucideIcon name="x" />} label="Dismiss" onClick={() => setBannerClosed(true)} />
+        </div>
+      ) : null}
 
       <div ref={thread} style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', padding: '12px 16px' }}>
         <div style={{ ...column, marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
           {/* A new chat is Figma's Zero state: empty, with or without a project picked in the composer. */}
-          {messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id}>{m.text}</UserMessage> : <AdvisorMessage key={m.id} onCopy={() => navigator.clipboard?.writeText(m.text)}>{m.text}</AdvisorMessage>))}
+          {messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id}>{m.text}</UserMessage> : <AdvisorAnswer key={m.id} text={m.text} onAsk={onSend} onDownload={() => printChat(title, messages)} />))}
           {busy ? <WorkingMessage /> : null}
         </div>
       </div>
 
       <div style={column}>
         {/* A project can only be picked before the first message. After that it's permanent, and in the header. */}
-        <ComposerGroup projects={projects} projectId={draft.projectId} onProjectChange={projectId || messages.length ? undefined : (id) => set({ projectId: id })}>
+        <ComposerGroup projects={projects} projectId={draft.projectId} onProjectChange={projectId || messages.length ? undefined : (id) => set({ projectId: id })} onCreateProject={onCreateProject}>
           <div className="composer">
             <Composer
               width="100%"

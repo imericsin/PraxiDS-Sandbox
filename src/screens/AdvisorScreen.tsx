@@ -1,30 +1,34 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import ButtonBase from '@mui/material/ButtonBase';
+import Divider from '@mui/material/Divider';
+import Popover from '@mui/material/Popover';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  AdvisorIcon,
-  AdvisorMessage,
-  Button,
+  AdvisorComposer,
   ChatBar,
-  Composer,
-  ConversationItem,
+  ChatHistory,
   Dialog,
-  EmptyState,
+  Icon,
   IconButton,
   Input,
   Menu,
   MenuItem,
   Sidebar,
-  Tabs,
   UserMessage,
   WorkingMessage,
   c,
+  focusRing,
   fx,
   hideChat,
+  hideProject,
+  moveChatToProject,
+  removeChatFromProject,
   minimizeChat,
   newChatProject,
   barChatIds,
   openChat,
   showChatTab,
   r,
+  state,
   reorderItems,
   reorderProjectChats,
   t,
@@ -33,11 +37,17 @@ import {
   type Effort,
   type SidebarDestination,
 } from '../ds';
-import { ChatPanel, TAKEOVER_MS, emptyDraft, type ChatDraft, type ChatPanelMotion } from './ChatPanel';
+import { AdvisorAnswer, ChatPanel, TAKEOVER_MS, emptyDraft, type ChatDraft, type ChatPanelMotion } from './ChatPanel';
 import { printChat, useAboveTab, useChatPosition } from './chatWindow';
+import { InboxPage } from './InboxPage';
+import { MyWorkPage } from './MyWorkPage';
+import { ProjectsPage } from './ProjectsPage';
+import outlineUrl from './praxi-outline.svg';
 
 /**
- * Home (Figma: Sandbox → Build Pages → Index, 2071:30248), built from Praxi DS components.
+ * Home (Figma: Core Navigation UX → Advisor - Exploration 1, 2259:45030), built from Praxi DS components.
+ * The page is one conversation: its title and menu in the header, and until the first message, a greeting over the prompt box.
+ * It starts as an empty "New chat"; the first message names it.
  * The inset panel and the chat panel are this screen's own: they aren't on Figma's Components page yet.
  * One sample project shows how project chats sit on the chat bar. A new chat only exists once its first message is sent.
  * Behaviour is local sandbox state: no Advisor backend is connected.
@@ -65,14 +75,11 @@ interface Chat {
   messages: Message[];
 }
 
-const LIST_WIDTH = 264;
 const PANEL_GAP = 12;
 const SIDEBAR_WIDTH = 420;
 const WINDOW_WIDTH = 400;
 /** Narrowest the page may get before the chat panel floats over it instead. */
 const MAIN_MIN = 340;
-/** Below this, Convert to project shows as an icon. */
-const MAIN_COMPACT = 440;
 
 const REPLY_MS = 1200;
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -80,11 +87,14 @@ const uid = () => Math.random().toString(36).slice(2, 9);
 const destinations: SidebarDestination[] = [
   { id: 'advisor', label: 'Home', icon: 'lucide/house' },
   { id: 'library', label: 'Library', icon: 'lucide/book-open' },
-  { id: 'triage', label: 'Inbox', icon: 'lucide/inbox' },
+  { id: 'inbox', label: 'Inbox', icon: 'lucide/inbox', count: 3 },
+  { id: 'my-work', label: 'My Work', icon: 'fact_check' },
+  { id: 'triage', label: 'Triage', icon: 'move_to_inbox' },
   {
     id: 'repository',
     label: 'Repository',
     icon: 'lucide/shield-check',
+    divider: true,
     children: [
       { id: 'repository/overview', label: 'Overview' },
       { id: 'repository/legal', label: 'Legal' },
@@ -92,7 +102,19 @@ const destinations: SidebarDestination[] = [
     ],
   },
   { id: 'reporting', label: 'Reporting', icon: 'lucide/chart-no-axes-column' },
-  { id: 'workspaces/sandbox', label: 'Sandbox', icon: 'lucide/folder', group: 'Your Work' },
+  {
+    id: 'workspaces/sandbox',
+    label: 'Sandbox',
+    icon: 'lucide/folder',
+    group: 'Workspaces',
+    divider: true,
+    children: [
+      { id: 'workspaces/sandbox/overview', label: 'Overview' },
+      { id: 'workspaces/sandbox/flags', label: 'Flags' },
+      { id: 'workspaces/sandbox/projects', label: 'Projects' },
+      { id: 'workspaces/sandbox/agents', label: 'Agents' },
+    ],
+  },
 ];
 const SANDBOX_REPLY = 'This is the DS sandbox, so no Advisor is connected. Your message and the composer state (Auto, effort, attachments) are kept locally to test the components.';
 
@@ -135,16 +157,29 @@ const initialBar: ChatBarState = {
   openProjectId: 'lease',
 };
 
-const GROUPS: Conversation['group'][] = ['Today', 'Yesterday', 'Earlier'];
+/** What a conversation is called until its first message names it. */
+const UNTITLED = 'New chat';
+/** Sidebar destinations that have a page here. The rest aren't built yet, so pressing them changes nothing. */
+const HOME = 'advisor';
+const PROJECTS = 'workspaces/sandbox/projects';
+const INBOX = 'inbox';
+const MY_WORK = 'my-work';
+const PAGES = [HOME, PROJECTS, INBOX, MY_WORK];
+/** Sample signed-in user: the sidebar account and the greeting. */
+const ACCOUNT = { name: 'Erickson', organization: 'smoke-tests' };
+function greeting() {
+  const hour = new Date().getHours();
+  return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+}
 
 export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => void }) {
   const [navCollapsed, setNavCollapsed] = useState(false);
-  const [listHidden, setListHidden] = useState(false);
-  const [tab, setTab] = useState<'conversations' | 'agents'>('conversations');
-  const [query, setQuery] = useState('');
+  const [navCurrent, setNavCurrent] = useState(HOME);
   const [conversations, setConversations] = useState<Conversation[]>([
-    { id: 'c1', title: 'New conversation', group: 'Yesterday', messages: [] },
+    { id: 'c1', title: '', group: 'Today', messages: [] },
   ]);
+  /** The project picked for the page's conversation, until its first message. */
+  const [homeProjectId, setHomeProjectId] = useState<string | undefined>();
   const [currentId, setCurrentId] = useState('c1');
   const [draft, setDraft] = useState('');
   const [auto, setAuto] = useState(false);
@@ -154,28 +189,35 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
   // The chat bar decides what is visible; hiding a chat leaves it in `chats`. bar.currentId is the chat in the panel.
   const [chats, setChats] = useState(sampleChats);
   const [bar, setBar] = useState(initialBar);
+  const [projects, setProjects] = useState(sampleProjects);
+  /** The name being typed in Create new project, while its dialog is open. */
+  const [newProject, setNewProject] = useState<string | null>(null);
+  /** Where Create new project was opened from: the page's prompt box, or an unsent chat (by id). The new project is picked there. */
+  const [newProjectFor, setNewProjectFor] = useState<string>(HOME);
   const barState = useRef(bar);
   const chatsState = useRef(chats);
   chatsState.current = chats;
   barState.current = bar;
   const [position, setPosition] = useChatPosition();
   const [fullScreen, setFullScreen] = useState(false);
+  /** Unread Inbox items, for the count in the sidebar. */
+  const [inboxUnread, setInboxUnread] = useState(3);
   /** How the chat that is showing arrived, and those it slid over. More than one when New Chat is pressed again mid-slide. */
   const [arrival, setArrival] = useState<{ id: string; motion: ChatPanelMotion } | null>(null);
   const [leavingIds, setLeavingIds] = useState<string[]>([]);
   const [chatMenu, setChatMenu] = useState<HTMLElement | null>(null);
-  const [chatDialog, setChatDialog] = useState<{ kind: 'rename' | 'delete' | 'questions' | 'knowledge'; id: string } | null>(null);
+  const [chatDialog, setChatDialog] = useState<{ kind: 'rename' | 'delete' | 'questions' | 'knowledge' | 'feedback'; id: string } | null>(null);
+  const [feedback, setFeedback] = useState('');
   const [chatName, setChatName] = useState('');
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   /** The chat New Chat is preparing. It isn't in `chats` or on the bar until it's sent; closed, it keeps what was typed. */
   const [unsent, setUnsent] = useState<{ id: string; open: boolean } | null>(null);
   const [rowWidth, setRowWidth] = useState(0);
-  const [rowMenu, setRowMenu] = useState<{ anchor: HTMLElement; id: string } | null>(null);
-  const [moreMenu, setMoreMenu] = useState<HTMLElement | null>(null);
+  const [titleMenu, setTitleMenu] = useState<HTMLElement | null>(null);
+  const [homeMenu, setHomeMenu] = useState<HTMLElement | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [convertOpen, setConvertOpen] = useState(false);
   const threadEnd = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLElement>(null);
 
@@ -183,19 +225,13 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
   const busy = !!current && busyIds.includes(current.id);
   const hasMessages = !!current && current.messages.length > 0;
 
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return conversations.filter((x) => !q || x.title.toLowerCase().includes(q));
-  }, [conversations, query]);
-
   useEffect(() => { threadEnd.current?.scrollIntoView({ block: 'end' }); }, [current?.messages.length, busy]);
 
   const composing = !!unsent?.open;
   const shownChat: Chat | undefined = unsent?.open ? { id: unsent.id, title: 'New Chat', updatedAt: 0, messages: [] } : chats.find((x) => x.id === bar.currentId);
-  const pageWidth = rowWidth - (listHidden ? 0 : LIST_WIDTH);
+  const pageWidth = rowWidth;
   const canPin = pageWidth - PANEL_GAP - SIDEBAR_WIDTH >= MAIN_MIN;
   const panelView = fullScreen ? 'full' : position === 'side' && canPin ? 'side' : 'docked';
-  const mainWidth = shownChat && panelView === 'side' ? pageWidth - PANEL_GAP - SIDEBAR_WIDTH : pageWidth;
 
   useLayoutEffect(() => {
     const el = rowRef.current;
@@ -209,7 +245,8 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
 
   const { windowRef, hold: holdWindow } = useAboveTab(shownChat && panelView === 'docked' ? shownChat.id : null, composing, rowRef, barRef);
   const leavingChats = leavingIds.flatMap((id) => chats.find((x) => x.id === id && id !== shownChat?.id) ?? []);
-  const dialogChat = chats.find((x) => x.id === chatDialog?.id);
+  const dialogConversation = conversations.find((x) => x.id === chatDialog?.id);
+  const dialogChat: Pick<Chat, 'title' | 'messages' | 'projectId'> | undefined = chats.find((x) => x.id === chatDialog?.id) ?? (dialogConversation && { ...dialogConversation, projectId: homeProjectId });
 
   // preventScroll: the chat may still be sliding in from below.
   const focusChat = () => window.setTimeout(() => rowRef.current?.querySelector<HTMLElement>('section[aria-label^="Chat:"]:not([inert]) textarea[aria-label="Request"]')?.focus({ preventScroll: true }));
@@ -243,6 +280,29 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
     setUnsent({ id, open: true });
     setBar(minimizeChat);
     focusChat();
+  };
+  /** New chat in group: an unsent chat with that group already picked. */
+  const newChatIn = (projectId: string) => {
+    const id = uid();
+    setDrafts((all) => ({ ...all, [id]: { ...emptyDraft, projectId } }));
+    setArrival({ id, motion: panelView === 'docked' ? 'rise' : 'fade' });
+    setUnsent({ id, open: true });
+    setBar((b) => ({ ...minimizeChat(b), openProjectId: projectId }));
+    focusChat();
+  };
+  /** Move to group, and Remove from group when there's no project: the chat's project follows its tab. */
+  const setChatProject = (chatId: string, projectId: string | undefined) => {
+    setChats((all) => all.map((x) => (x.id === chatId ? { ...x, projectId } : x)));
+    setBar((b) => (projectId ? moveChatToProject(b, chatId, projectId) : removeChatFromProject(b, chatId)));
+  };
+  const closeGroup = (projectId: string) => {
+    // The group's chat window goes with it, sent or not.
+    const openHere = (unsent?.open ? drafts[unsent.id]?.projectId : chats.find((x) => x.id === bar.currentId)?.projectId) === projectId;
+    if (openHere) {
+      setFullScreen(false);
+      setUnsent((x) => x && { ...x, open: false });
+    }
+    setBar((b) => hideProject(openHere ? minimizeChat(b) : b, projectId));
   };
   /** Puts the open chat away. Focus goes to its tab, or to New Chat for one that hasn't been sent. */
   const minimize = () => {
@@ -319,17 +379,25 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
 
   const newConversation = () => {
     const id = uid();
-    setConversations((list) => [{ id, title: 'New conversation', group: 'Today', messages: [] }, ...list]);
+    setConversations((list) => [{ id, title: '', group: 'Today', messages: [] }, ...list]);
     setCurrentId(id);
     setDraft('');
     setAttachments([]);
+    setHomeProjectId(undefined);
   };
+  const deleteConversation = (id: string) =>
+    setConversations((list) => {
+      const next = list.filter((x) => x.id !== id);
+      if (!next.length) next.push({ id: uid(), title: '', group: 'Today', messages: [] });
+      if (id === currentId) setCurrentId(next[0].id);
+      return next;
+    });
 
   const send = (id: string, text: string) => {
     setConversations((list) =>
       list.map((x) =>
         x.id === id
-          ? { ...x, title: x.messages.length ? x.title : text.slice(0, 48), messages: [...x.messages, { id: uid(), role: 'user', text }] }
+          ? { ...x, title: x.title || text.slice(0, 48), messages: [...x.messages, { id: uid(), role: 'user', text }] }
           : x,
       ),
     );
@@ -347,7 +415,13 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
   };
 
   const composer = (
-    <Composer
+    <AdvisorComposer
+      projects={projects}
+      projectId={homeProjectId}
+      onCreateProject={() => (setNewProjectFor(HOME), setNewProject(''))}
+      // The project is fixed once the conversation has started.
+      onProjectChange={hasMessages ? undefined : setHomeProjectId}
+      placeholder={hasMessages ? 'Ask a follow-up...' : undefined}
       value={draft}
       onChange={setDraft}
       onSend={(text) => {
@@ -370,10 +444,14 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
   return (
     <div style={{ display: 'flex', height: '100vh', minHeight: 600, backgroundColor: c('bg/app') }}>
       <Sidebar
-        current="advisor"
-        destinations={destinations}
-        onNavigate={onNavigate}
-        account={{ name: 'Karl', organization: 'smoke-tests' }}
+        current={navCurrent}
+        destinations={destinations.map((d) => (d.id === INBOX ? { ...d, count: inboxUnread || undefined } : d))}
+        onNavigate={(id) => {
+          if (PAGES.includes(id)) setNavCurrent(id);
+          onNavigate?.(id);
+        }}
+        account={ACCOUNT}
+        hideNotifications
         collapsed={navCollapsed}
         onToggleCollapsed={() => setNavCollapsed((v) => !v)}
       />
@@ -381,80 +459,31 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0, height: '100%', padding: '8px 6px 2px 0' }}>
         <div ref={rowRef} style={{ position: 'relative', display: 'flex', gap: PANEL_GAP, flex: 1, minHeight: 0 }}>
           <div style={{ display: shownChat && panelView === 'full' ? 'none' : 'flex', flex: 1, minWidth: 0, backgroundColor: c('bg/surface'), borderRadius: r('lg'), overflow: 'hidden' }}>
-            {/* Conversations */}
-            {!listHidden ? (
-              <section aria-label="Conversations" style={{ width: LIST_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column', height: '100%', borderRight: `1px solid ${c('line/default')}` }}>
-                <div style={{ display: 'flex', alignItems: 'flex-end', height: 45, padding: '0 6px 0 8px', borderBottom: `1px solid ${c('line/default')}`, flexShrink: 0 }}>
-                  <Tabs
-                    aria-label="Advisor lists"
-                    value={tab}
-                    onChange={setTab}
-                    tabs={[
-                      { value: 'conversations', label: 'Conversations' },
-                      { value: 'agents', label: 'Agents' },
-                    ]}
-                  />
-                  <span style={{ flex: 1 }} />
-                  <div style={{ paddingBottom: 8 }}>
-                    <IconButton icon="keyboard_double_arrow_left" label="Hide conversations" onClick={() => setListHidden(true)} />
-                  </div>
-                </div>
-
-                {tab === 'conversations' ? (
-                  <>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '10px 13px 0 12px' }}>
-                      <Input inputRef={searchRef} placeholder="Search conversations" value={query} onChange={(e) => setQuery(e.target.value)} inputProps={{ 'aria-label': 'Search conversations' }} sx={{ flex: 1, minWidth: 0 }} />
-                      <IconButton icon="add" label="New conversation" variant="outlined" size="medium" onClick={newConversation} />
-                    </div>
-                    <div role="listbox" aria-label="Conversations" style={{ display: 'flex', flexDirection: 'column', gap: 16, padding: '8px 7px 8px 6px', overflowY: 'auto' }}>
-                      {GROUPS.map((group) => {
-                        const items = visible.filter((x) => x.group === group);
-                        if (!items.length) return null;
-                        return (
-                          <div key={group} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <span style={{ ...t('Small/Group label'), color: c('text/secondary'), paddingLeft: 6, marginBottom: 14 }}>{group}</span>
-                            {items.map((x) => (
-                              <ConversationItem key={x.id} title={x.title} selected={x.id === current?.id} onSelect={() => setCurrentId(x.id)} onMore={(anchor) => setRowMenu({ anchor, id: x.id })} />
-                            ))}
-                          </div>
-                        );
-                      })}
-                      {!visible.length ? <span style={{ ...t('Body/Default'), color: c('text/tertiary'), padding: '8px 6px' }}>No conversations match “{query}”.</span> : null}
-                    </div>
-                  </>
-                ) : (
-                  <EmptyState icon="smart_toy" title="No agents yet" description="Agents run a request on a schedule and report back here." />
-                )}
-              </section>
-            ) : null}
-
+            {navCurrent === PROJECTS ? <ProjectsPage /> : null}
+            {navCurrent === INBOX ? <InboxPage onUnread={setInboxUnread} /> : null}
+            {navCurrent === MY_WORK ? <MyWorkPage greeting={`${greeting()}, ${ACCOUNT.name}`} /> : null}
             {/* Main */}
-            <main style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, height: '100%' }}>
-              <header style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '16px 24px 16px 26px', flexShrink: 0 }}>
-                {listHidden ? <IconButton icon="keyboard_double_arrow_right" label="Show conversations" onClick={() => setListHidden(false)} /> : null}
-                <AdvisorIcon size={28} />
-                <h1 style={{ ...t('Title/Page'), color: c('ai/default'), margin: 0 }}>Advisor</h1>
+            <main style={{ display: navCurrent === HOME ? 'flex' : 'none', flexDirection: 'column', flex: 1, minWidth: 0, height: '100%' }}>
+              <header style={{ display: 'flex', alignItems: 'center', gap: 4, height: 44, padding: '0 12px', borderBottom: `1px solid ${c('line/default')}`, flexShrink: 0 }}>
+                {/* The title opens Chat history, the same list as the clock on the chat bar. */}
+                <ButtonBase
+                  aria-haspopup="dialog"
+                  aria-expanded={!!titleMenu}
+                  onClick={(e) => setTitleMenu(e.currentTarget)}
+                  sx={{ minWidth: 0, gap: '4px', padding: '4px 6px 4px 8px', borderRadius: r('sm'), color: c('text/default'), '&:hover, &[aria-expanded=true]': { backgroundColor: state.hover }, '&.Mui-focusVisible': focusRing }}
+                >
+                  <h1 style={{ ...t('Title/Card'), margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{current?.title || UNTITLED}</h1>
+                  <Icon name="expand_more" size={16} />
+                </ButtonBase>
                 <span style={{ flex: 1 }} />
-                <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                  {mainWidth < MAIN_COMPACT ? (
-                    <IconButton icon="drive_file_move" label="Convert to project" disabled={!hasMessages} onClick={() => setConvertOpen(true)} />
-                  ) : (
-                    <Button size="small" startIcon="drive_file_move" disabled={!hasMessages} onClick={() => setConvertOpen(true)}>
-                      Convert to project
-                    </Button>
-                  )}
-                  <span style={{ width: 4 }} />
-                  <IconButton icon="picture_as_pdf" label="Export PDF" onClick={() => window.print()} />
-                  <IconButton icon="fact_check" label="Review" disabled={!hasMessages} />
-                  <IconButton icon="more_vert" label="More" onClick={(e) => setMoreMenu(e.currentTarget)} />
-                </div>
+                <IconButton icon="more_horiz" label="More" aria-haspopup="menu" aria-expanded={!!homeMenu} active={!!homeMenu} onClick={(e) => setHomeMenu(e.currentTarget)} />
               </header>
 
               {current && hasMessages ? (
                 <>
                   <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 16px' }}>
                     <div style={{ maxWidth: 712, margin: '0 auto', padding: '16px 0 24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
-                      {current.messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id}>{m.text}</UserMessage> : <AdvisorMessage key={m.id} onCopy={() => navigator.clipboard?.writeText(m.text)}>{m.text}</AdvisorMessage>))}
+                      {current.messages.map((m) => (m.role === 'user' ? <UserMessage key={m.id}>{m.text}</UserMessage> : <AdvisorAnswer key={m.id} text={m.text} onAsk={(text) => send(current.id, text)} onDownload={() => printChat(current.title || UNTITLED, current.messages)} />))}
                       {busy ? <WorkingMessage /> : null}
                       <div ref={threadEnd} />
                     </div>
@@ -462,12 +491,27 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
                   <div style={{ display: 'flex', justifyContent: 'center', padding: '0 clamp(16px, 100% - 538px, 50px) 24px' }}>{composer}</div>
                 </>
               ) : (
-                <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 40, padding: '0 clamp(16px, 100% - 538px, 50px) 32px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <AdvisorIcon size={30} />
-                    <span style={{ ...t('Title/Greeting'), color: c('ai/text') }}>What can I help you with today?</span>
+                <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '0 clamp(16px, 100% - 538px, 50px) 32px', overflow: 'hidden' }}>
+                  <div style={{ position: 'relative', width: 712, maxWidth: '100%' }}>
+                    {/* The Praxi outline behind the greeting, fading out towards the prompt box. */}
+                    <img src={outlineUrl} alt="" aria-hidden style={{ position: 'absolute', left: 111, top: -150, width: 350, height: 268, pointerEvents: 'none' }} />
+                    <div
+                      aria-hidden
+                      style={{
+                        position: 'absolute',
+                        left: 101,
+                        top: -160,
+                        width: 370,
+                        height: 288,
+                        pointerEvents: 'none',
+                        backgroundImage: `linear-gradient(180deg, transparent 0%, color-mix(in srgb, ${c('bg/surface')} 10%, transparent) 30%, ${c('bg/surface')} 85%)`,
+                      }}
+                    />
+                    <h2 style={{ position: 'relative', ...t('Title/Greeting'), fontSize: 32, lineHeight: '40px', color: c('text/default'), margin: 0, paddingBottom: 24, textAlign: 'center' }}>
+                      {greeting()}, {ACCOUNT.name}
+                    </h2>
+                    <div style={{ position: 'relative' }}>{composer}</div>
                   </div>
-                  {composer}
                 </div>
               )}
             </main>
@@ -496,7 +540,7 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
                     sendChat(chat.id, text);
                     setDrafts((all) => ({ ...all, [chat.id]: { ...(all[chat.id] ?? emptyDraft), text: '', attachments: [], projectId: undefined } }));
                   }}
-                  projects={sampleProjects}
+                  projects={projects}
                   projectId={chat.projectId}
                   view={panelView}
                   motion={chat.id !== shownChat.id ? 'leave' : arrival?.id === chat.id ? arrival.motion : undefined}
@@ -509,6 +553,9 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
                   onMore={setChatMenu}
                   moreOpen={!!chatMenu}
                   onClose={minimize}
+                  onCreateProject={() => (setNewProjectFor(chat.id), setNewProject(''))}
+                  // On the Projects page the chat is already with its project.
+                  onOpenProject={navCurrent === PROJECTS ? undefined : () => (setFullScreen(false), setNavCurrent(PROJECTS))}
                 />
               ))}
             </div>
@@ -518,8 +565,9 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
         <footer ref={barRef}>
           <ChatBar
             items={bar.items}
-            chats={chats}
-            projects={sampleProjects}
+            // While the Advisor works on a chat, its tab shows the loading icon.
+            chats={chats.map((x) => (busyIds.includes(x.id) ? { ...x, busy: true } : x))}
+            projects={projects}
             openProjectId={bar.openProjectId}
             currentId={bar.currentId}
             onSelect={(id) => (id === bar.currentId ? minimize() : showChat(id))}
@@ -530,6 +578,10 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
             onToggleProject={(id) => setBar((b) => toggleProject(b, id))}
             onReorder={(keys) => setBar((b) => reorderItems(b, keys))}
             onReorderProject={(id, ids) => setBar((b) => reorderProjectChats(b, id, ids))}
+            onMoveToProject={setChatProject}
+            onRemoveFromProject={(id) => setChatProject(id, undefined)}
+            onNewChatInProject={newChatIn}
+            onCloseProject={closeGroup}
           />
         </footer>
       </div>
@@ -548,15 +600,15 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
           {fullScreen ? 'Exit Fullscreen' : 'Fullscreen View'}
         </MenuItem>
         <MenuItem icon="fact_check" disabled={composing} onClick={() => openChatDialog('questions')}>Question Log</MenuItem>
+        {/* Export moved to Download under each answer. */}
         <MenuItem
-          icon="picture_as_pdf"
-          disabled={!shownChat?.messages.length}
+          icon="rate_review"
           onClick={() => {
-            setChatMenu(null);
-            if (shownChat) printChat(shownChat.title, shownChat.messages);
+            setFeedback('');
+            openChatDialog('feedback');
           }}
         >
-          Export as PDF
+          Give Feedback
         </MenuItem>
         <MenuItem icon="menu_book" disabled={composing} onClick={() => openChatDialog('knowledge')}>Conversation Knowledge</MenuItem>
         <MenuItem icon="delete" danger disabled={composing} onClick={() => openChatDialog('delete')}>Delete Chat</MenuItem>
@@ -590,6 +642,16 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
         “{dialogChat?.title}” will be removed from the chat bar and Chat history. You can’t undo this.
       </Dialog>
 
+      <Dialog
+        open={chatDialog?.kind === 'feedback'}
+        onClose={() => setChatDialog(null)}
+        title="Give feedback"
+        subtitle="Tell us what worked or didn’t in this chat. (Sandbox: nothing is sent.)"
+        footer={{ onCancel: () => setChatDialog(null), primary: { label: 'Send feedback', disabled: !feedback.trim(), onClick: () => setChatDialog(null) } }}
+      >
+        <Input icon={null} autoFocus fullWidth multiline minRows={4} value={feedback} onChange={(e) => setFeedback(e.target.value)} inputProps={{ 'aria-label': 'Feedback' }} sx={{ height: 'auto', alignItems: 'flex-start', py: '8px' }} />
+      </Dialog>
+
       {/* Question Log and Conversation Knowledge aren't designed yet: these show what the sandbox has. */}
       <Dialog open={chatDialog?.kind === 'questions'} onClose={() => setChatDialog(null)} title="Question log" subtitle="What you asked in this chat.">
         <ol style={{ margin: '0 0 12px', paddingLeft: 20 }}>
@@ -598,46 +660,131 @@ export function AdvisorScreen({ onNavigate }: { onNavigate?: (id: string) => voi
         {dialogChat?.messages.length ? null : <p style={{ margin: '0 0 12px', color: c('text/tertiary') }}>No questions yet.</p>}
       </Dialog>
       <Dialog open={chatDialog?.kind === 'knowledge'} onClose={() => setChatDialog(null)} title="Conversation knowledge" subtitle="What the Advisor can use in this chat.">
-        <p style={{ margin: '0 0 12px' }}>Project: {sampleProjects.find((x) => x.id === dialogChat?.projectId)?.name ?? 'None'}</p>
+        <p style={{ margin: '0 0 12px' }}>Project: {projects.find((x) => x.id === dialogChat?.projectId)?.name ?? 'None'}</p>
         <p style={{ margin: '0 0 12px' }}>Attached files: {drafts[chatDialog?.id ?? '']?.attachments.map((x) => x.name).join(', ') || 'None'}</p>
       </Dialog>
 
-      {/* Menus & dialogs */}
-      <Menu anchorEl={rowMenu?.anchor} open={!!rowMenu} onClose={() => setRowMenu(null)}>
+      {/* Create new project, from the prompt box's project menu: the new project is picked for this conversation. */}
+      <Dialog
+        open={newProject !== null}
+        onClose={() => setNewProject(null)}
+        title="Create new project"
+        footer={{
+          onCancel: () => setNewProject(null),
+          primary: {
+            label: 'Create project',
+            disabled: !newProject?.trim(),
+            onClick: () => {
+              const id = uid();
+              setProjects((all) => [...all, { id, name: (newProject ?? '').trim() }]);
+              if (newProjectFor === HOME) setHomeProjectId(id);
+              else setDrafts((all) => ({ ...all, [newProjectFor]: { ...(all[newProjectFor] ?? emptyDraft), projectId: id } }));
+              setNewProject(null);
+            },
+          },
+        }}
+      >
+        <Input icon={null} autoFocus fullWidth placeholder="Project name" value={newProject ?? ''} onChange={(e) => setNewProject(e.target.value)} inputProps={{ 'aria-label': 'Project name' }} />
+      </Dialog>
+
+      {/* Page menus & dialogs */}
+      <Popover
+        open={!!titleMenu}
+        anchorEl={titleMenu}
+        onClose={() => setTitleMenu(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        transformOrigin={{ vertical: -4, horizontal: 'left' }}
+        marginThreshold={8}
+        slotProps={{ paper: { sx: { width: 384, maxWidth: 'calc(100vw - 16px)', maxHeight: 'min(720px, calc(100vh - 64px))', display: 'flex', flexDirection: 'column', overflow: 'hidden', backgroundColor: c('bg/raised'), borderRadius: r('lg'), boxShadow: `${fx('Elevation/2 Menu')}, 0 0 0 1px ${c('line/default')}` } } }}
+      >
+        <ChatHistory
+          autoFocus
+          chats={chats}
+          currentId={bar.currentId}
+          barIds={barChatIds(bar.items)}
+          onSelect={(id) => {
+            setTitleMenu(null);
+            showChat(id);
+          }}
+        />
+      </Popover>
+
+      <Menu anchorEl={homeMenu} open={!!homeMenu} onClose={() => setHomeMenu(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
         <MenuItem
           icon="edit"
           onClick={() => {
-            const x = conversations.find((y) => y.id === rowMenu?.id);
-            if (x) setRenaming({ id: x.id, title: x.title });
-            setRowMenu(null);
+            if (current) setRenaming({ id: current.id, title: current.title });
+            setHomeMenu(null);
           }}
         >
-          Rename
+          Rename Chat
         </MenuItem>
+        {/* The page is already the full view, so there is nothing to exit to yet. */}
+        <MenuItem icon="close_fullscreen" onClick={() => setHomeMenu(null)}>
+          Exit Fullscreen
+        </MenuItem>
+        <MenuItem
+          icon="fact_check"
+          onClick={() => {
+            if (current) setChatDialog({ kind: 'questions', id: current.id });
+            setHomeMenu(null);
+          }}
+        >
+          Question Log
+        </MenuItem>
+        <MenuItem
+          icon="picture_as_pdf"
+          disabled={!hasMessages}
+          onClick={() => {
+            setHomeMenu(null);
+            if (current) printChat(current.title, current.messages);
+          }}
+        >
+          Export as PDF
+        </MenuItem>
+        <MenuItem
+          icon="menu_book"
+          onClick={() => {
+            if (current) setChatDialog({ kind: 'knowledge', id: current.id });
+            setHomeMenu(null);
+          }}
+        >
+          Conversation Knowledge
+        </MenuItem>
+        <Divider sx={{ my: '4px !important', borderColor: c('line/default') }} />
+        <MenuItem
+          icon="drive_file_move"
+          disabled={!hasMessages}
+          onClick={() => {
+            setHomeMenu(null);
+            setConvertOpen(true);
+          }}
+        >
+          Convert to project
+        </MenuItem>
+        <MenuItem icon="add" onClick={() => (newConversation(), setHomeMenu(null))}>
+          New conversation
+        </MenuItem>
+        <MenuItem
+          icon="content_copy"
+          disabled={!hasMessages}
+          onClick={() => {
+            if (current) navigator.clipboard?.writeText(current.messages.map((m) => m.text).join('\n\n'));
+            setHomeMenu(null);
+          }}
+        >
+          Copy conversation
+        </MenuItem>
+        <Divider sx={{ my: '4px !important', borderColor: c('line/default') }} />
         <MenuItem
           icon="delete"
           danger
           onClick={() => {
-            const id = rowMenu?.id;
-            setRowMenu(null);
-            setConversations((list) => {
-              const next = list.filter((x) => x.id !== id);
-              if (!next.length) next.push({ id: uid(), title: 'New conversation', group: 'Today', messages: [] });
-              if (id === currentId) setCurrentId(next[0].id);
-              return next;
-            });
+            if (current) deleteConversation(current.id);
+            setHomeMenu(null);
           }}
         >
-          Delete
-        </MenuItem>
-      </Menu>
-
-      <Menu anchorEl={moreMenu} open={!!moreMenu} onClose={() => setMoreMenu(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
-        <MenuItem icon="add" onClick={() => (newConversation(), setMoreMenu(null))}>
-          New conversation
-        </MenuItem>
-        <MenuItem icon="content_copy" disabled={!hasMessages} onClick={() => setMoreMenu(null)}>
-          Copy conversation
+          Delete Chat
         </MenuItem>
       </Menu>
 

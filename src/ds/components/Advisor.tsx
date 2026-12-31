@@ -1,6 +1,7 @@
 import ButtonBase, { type ButtonBaseProps } from '@mui/material/ButtonBase';
+import InputBase from '@mui/material/InputBase';
 import { keyframes, styled } from '@mui/material/styles';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { c, focusRing, r, state, stateLayer, t } from '../foundations/css';
 import { AdvisorIcon, BrandMark, Icon, LucideIcon, type IconName } from '../icons/Icon';
 import { Button, IconButton } from './Button';
@@ -140,6 +141,8 @@ export interface AdvisorPanelHeaderProps {
   title: string;
   /** The project the chat belongs to, shown under the title. Leave it out until the first message is sent. */
   project?: string;
+  /** Makes the project line a button: opens the project. */
+  onProjectClick?: () => void;
   /** Docked and Sidebar are drawn in Figma; full is this library's addition. */
   view: 'docked' | 'side' | 'full';
   onMore?: (anchor: HTMLElement) => void;
@@ -160,12 +163,22 @@ const switchView = {
 const oneLine = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } as const;
 
 /** Advisor panel/Header (Figma 34:1361) — chat title, its project below if it has one, then More, the docked/sidebar switch, Minimize. */
-export function AdvisorPanelHeader({ title, project, view, onMore, moreOpen, onSwitchView, switchDisabled, onClose }: AdvisorPanelHeaderProps) {
+export function AdvisorPanelHeader({ title, project, onProjectClick, view, onMore, moreOpen, onSwitchView, switchDisabled, onClose }: AdvisorPanelHeaderProps) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', padding: '6px 6px 6px 12px', backgroundColor: c('bg/surface'), borderBottom: `1px solid ${c('line/soft')}`, flexShrink: 0 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 }}>
         <span title={title} style={{ ...t('Title/Card'), color: c('text/default'), ...oneLine }}>{title}</span>
-        {project ? (
+        {project && onProjectClick ? (
+          // Pressing the project opens it.
+          <ButtonBase
+            onClick={onProjectClick}
+            title={`Open ${project}`}
+            sx={{ alignSelf: 'flex-start', maxWidth: '100%', justifyContent: 'flex-start', gap: '6px', borderRadius: r('xs'), color: c('text/faint'), '&:hover': { color: c('text/default'), '& .name': { textDecoration: 'underline' } }, '&.Mui-focusVisible': focusRing }}
+          >
+            <LucideIcon name="folder-open" size={14} />
+            <span className="name" style={{ ...t('Small/Caption'), ...oneLine }}>Project: {project}</span>
+          </ButtonBase>
+        ) : project ? (
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <LucideIcon name="folder-open" size={14} color="text/faint" />
             <span title={project} style={{ ...t('Small/Caption'), color: c('text/faint'), ...oneLine }}>Project: {project}</span>
@@ -203,8 +216,21 @@ export function Citation({ n, onClick }: { n: number; onClick?: () => void }) {
   );
 }
 
-/** Message/Advisor — plain reading text with numbered sources, then Copy answer. */
-export function AdvisorMessage({ children, sources = [], onCopy }: { children: ReactNode; sources?: number[]; onCopy?: () => void }) {
+export interface AdvisorMessageProps {
+  children: ReactNode;
+  sources?: number[];
+  onCopy?: () => void;
+  onDownload?: () => void;
+  /** The suggestions icon was pressed. */
+  onSuggest?: () => void;
+  /** The suggestions card is open: the icon shows as active. */
+  suggesting?: boolean;
+  /** Shown under the actions: the Suggestions card. */
+  after?: ReactNode;
+}
+
+/** Message/Advisor — plain reading text with numbered sources, then its actions: Copy, Download, Suggestions. */
+export function AdvisorMessage({ children, sources = [], onCopy, onDownload, onSuggest, suggesting, after }: AdvisorMessageProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' }}>
       <div style={{ ...t('Body/Reading'), color: c('text/default'), whiteSpace: 'pre-wrap' }}>{children}</div>
@@ -215,10 +241,70 @@ export function AdvisorMessage({ children, sources = [], onCopy }: { children: R
           ))}
         </div>
       ) : null}
-      <Button variant="text" size="small" startIcon="content_copy" onClick={onCopy}>
-        Copy answer
-      </Button>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 2, marginLeft: -4 }}>
+        <IconButton icon={<LucideIcon name="copy" />} label="Copy answer" onClick={onCopy} />
+        <IconButton icon={<LucideIcon name="download" />} label="Download" onClick={onDownload} />
+        <IconButton icon={<LucideIcon name="sparkles" />} label="Suggest what to ask next" aria-expanded={!!suggesting} active={suggesting} onClick={onSuggest} />
+      </div>
+      {after}
     </div>
+  );
+}
+
+/* ───────────────────────── Advisor/Suggestions ───────────────────────── */
+
+export interface SuggestionsCardProps {
+  suggestions: string[];
+  /** A suggestion was picked: ask it. */
+  onPick?: (text: string) => void;
+  onClose?: () => void;
+  /** Generate was pressed, with what the person typed (may be empty). */
+  onGenerate?: (text: string) => void;
+}
+
+/** Suggestions (Figma: Dec 28 deck, 05) — opened by the suggestions icon under an answer: questions to ask next, and a field to ask for more. */
+export function SuggestionsCard({ suggestions, onPick, onClose, onGenerate }: SuggestionsCardProps) {
+  const [wish, setWish] = useState('');
+  const generate = () => {
+    onGenerate?.(wish.trim());
+    setWish('');
+  };
+  return (
+    <section aria-label="Suggested questions" style={{ alignSelf: 'stretch', display: 'flex', flexDirection: 'column', padding: 12, borderRadius: 10, backgroundColor: c('bg/surface'), boxShadow: `inset 0 0 0 1px ${c('line/default')}` }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 0 8px 6px' }}>
+        <LucideIcon name="sparkles" color="text/label" />
+        <span style={{ ...t('Body/Strong'), color: c('text/default'), flex: 1 }}>What would you like to ask next?</span>
+        <IconButton icon={<LucideIcon name="x" />} label="Close suggestions" onClick={onClose} />
+      </div>
+      {suggestions.map((text, i) => (
+        <ButtonBase
+          key={text}
+          onClick={() => onPick?.(text)}
+          sx={{ justifyContent: 'flex-start', gap: '12px', minHeight: 40, padding: '10px 6px', borderRadius: r('sm'), textAlign: 'left', borderTop: i ? `1px solid ${c('line/soft')}` : undefined, '&:hover': { backgroundColor: state.hover }, '&.Mui-focusVisible': focusRing }}
+        >
+          <span aria-hidden style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 20, height: 20, borderRadius: 4, backgroundColor: c('bg/sunken'), ...t('Small/Tooltip'), color: c('text/secondary') }}>
+            {i + 1}
+          </span>
+          <span style={{ ...t('Small/Label'), color: c('text/default') }}>{text}</span>
+        </ButtonBase>
+      ))}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8, padding: '12px 0 0 6px', borderTop: `1px solid ${c('line/soft')}` }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 20, height: 20, borderRadius: 4, backgroundColor: c('ai/subtle') }}>
+          <BrandMark height={8} color="ai/default" aria-hidden role={undefined} aria-label={undefined} />
+        </span>
+        <InputBase
+          value={wish}
+          onChange={(e) => setWish(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && generate()}
+          placeholder="Generate more, or say what you’re looking for..."
+          inputProps={{ 'aria-label': 'What you’re looking for' }}
+          sx={{ flex: 1, minWidth: 0, ...t('Small/Label'), color: c('text/default'), '& input': { p: 0 }, '& input::placeholder': { color: c('text/tertiary'), opacity: 1 } }}
+        />
+        <Button size="small" onClick={generate}>
+          Generate
+        </Button>
+      </div>
+    </section>
   );
 }
 
